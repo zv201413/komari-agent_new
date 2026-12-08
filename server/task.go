@@ -189,6 +189,10 @@ func icmpPing(target string, timeout time.Duration) (int64, error) {
 	pinger.Count = 1
 	pinger.Timeout = timeout
 	pinger.SetPrivileged(true)
+	if pinger.IPAddr().IP.To4() == nil {
+		// Match the upstream IPv6 ICMP default without changing IPv4 probes.
+		pinger.SetTrafficClass(0)
+	}
 	err = pinger.Run()
 	if err != nil {
 		return -1, err

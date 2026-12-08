@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -466,9 +467,20 @@ func processV2Event(conn *ws.SafeConn, method string, params interface{}, eventI
 
 // connectWebSocket attempts to establish a WebSocket connection and upload basic info
 
-// establishTerminalConnection 建立终端连接并使用terminal包处理终端操作
+var terminalDials sync.Map
+
+// establishTerminalConnection uses the normal agent dialer so terminal traffic
+// follows the same DNS64, proxy and TLS policy as reporting.
 func establishTerminalConnection(token, id, endpoint string) {
-	endpoint = strings.TrimSuffix(endpoint, "/") + "/api/clients/terminal?token=" + token + "&id=" + id
+	if id == "" {
+		return
+	}
+	if _, active := terminalDials.LoadOrStore(id, struct{}{}); active {
+		return
+	}
+	defer terminalDials.Delete(id)
+	query := url.Values{"token": {token}, "id": {id}}
+	endpoint = strings.TrimSuffix(endpoint, "/") + "/api/clients/terminal?" + query.Encode()
 	endpoint = "ws" + strings.TrimPrefix(endpoint, "http")
 
 	// 转换中文域名为 ASCII 兼容编码
@@ -478,19 +490,54 @@ func establishTerminalConnection(token, id, endpoint string) {
 		log.Printf("Warning: Failed to convert Terminal WebSocket IDN to ASCII: %v", err)
 	}
 
-	// 使用与主 WS 相同的拨号策略
 	dialer := newWSDialer()
+	dialer.Subprotocols = []string{terminal.ResumeProtocol}
 
-	conn, _, err := dialer.Dial(endpoint, nil)
+	conn, response, err := dialer.Dial(endpoint, nil)
+	if response != nil && err != nil {
+		_ = response.Body.Close()
+	}
 	if err != nil {
-		log.Println("Failed to establish terminal connection:", err)
+		log.Println("Failed to establish terminal connection")
 		return
 	}
 
-	// 启动终端
-	terminal.StartTerminal(conn)
-	if conn != nil {
-		conn.Close()
+	if conn.Subprotocol() != terminal.ResumeProtocol {
+		defer conn.Close()
+		terminal.StartTerminal(conn)
+		return
+	}
+	defer terminal.CloseSession(id)
+	if !terminal.StartResumableTerminal(conn, id) {
+		return
+	}
+
+	for terminal.HasSession(id) {
+		deadline, suspended := terminal.SessionDeadline(id)
+		if !suspended || time.Until(deadline) <= 0 {
+			return
+		}
+		time.Sleep(min(2*time.Second, time.Until(deadline)))
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		conn, response, err = dialer.DialContext(ctx, endpoint, nil)
+		cancel()
+		if err != nil {
+			if response != nil {
+				_ = response.Body.Close()
+				switch response.StatusCode {
+				case http.StatusForbidden, http.StatusUnauthorized, http.StatusNotFound, http.StatusGone:
+					return
+				}
+			}
+			continue
+		}
+		if conn.Subprotocol() != terminal.ResumeProtocol {
+			_ = conn.Close()
+			return
+		}
+		if !terminal.ReattachTerminal(conn, id) {
+			return
+		}
 	}
 }
 
