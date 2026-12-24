@@ -167,6 +167,7 @@ func Execute() {
 }
 
 func init() {
+	RootCmd.Flags().BoolVar(&flags.CgroupCPU, "cgroup-cpu", false, "Use Linux container-wide cgroup CPU accounting")
 	RootCmd.PersistentFlags().StringVarP(&flags.Token, "token", "t", "", "API token")
 	//RootCmd.MarkPersistentFlagRequired("token")
 	RootCmd.PersistentFlags().StringVarP(&flags.Endpoint, "endpoint", "e", "", "API endpoint")

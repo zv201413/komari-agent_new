@@ -15,7 +15,7 @@ const ResumeProtocol = "komari-terminal-resume"
 var (
 	configMu sync.RWMutex
 	// 与 Server 端会话保留窗口对齐，网络恢复后同一会话可重新附着。
-	disconnectedRetention = 5 * time.Minute
+	disconnectedRetention = 30 * time.Minute
 	terminalPingInterval  = 30 * time.Second
 	terminalReadWait      = 75 * time.Second
 	terminalWriteWait     = 10 * time.Second
@@ -30,8 +30,9 @@ func getTerminalTiming() (retention, pingInterval, readWait, writeWait time.Dura
 }
 
 type terminalSession struct {
-	id   string
-	term Terminal
+	id        string
+	term      Terminal
+	retention time.Duration
 
 	mu            sync.Mutex
 	writeMu       sync.Mutex
@@ -59,7 +60,7 @@ func ReattachTerminal(conn *websocket.Conn, requestID string) bool {
 	return startTerminal(conn, requestID, false)
 }
 
-func startTerminal(conn *websocket.Conn, requestID string, allowCreate bool) bool {
+func startTerminal(conn *websocket.Conn, requestID string, allowCreate bool, seconds ...int) bool {
 	if flags.DisableWebSsh {
 		_, _, _, writeWait := getTerminalTiming()
 		_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
@@ -74,7 +75,7 @@ func startTerminal(conn *websocket.Conn, requestID string, allowCreate bool) boo
 		return false
 	}
 
-	session, firstConnection, err := acquireSession(requestID, conn, allowCreate)
+	session, firstConnection, err := acquireSession(requestID, conn, allowCreate, seconds...)
 	if err != nil {
 		if !errors.Is(err, errSessionGone) {
 			_, _, _, writeWait := getTerminalTiming()
@@ -148,7 +149,7 @@ func CloseSession(requestID string) {
 	}
 }
 
-func acquireSession(requestID string, conn *websocket.Conn, allowCreate bool) (*terminalSession, bool, error) {
+func acquireSession(requestID string, conn *websocket.Conn, allowCreate bool, seconds ...int) (*terminalSession, bool, error) {
 	sessionsMu.Lock()
 	var orphanTerm Terminal
 	session := sessions[requestID]
@@ -164,7 +165,11 @@ func acquireSession(requestID string, conn *websocket.Conn, allowCreate bool) (*
 		if err != nil {
 			return nil, false, err
 		}
-		session = &terminalSession{id: requestID, term: impl.term}
+		retention, _, _, _ := getTerminalTiming()
+		if len(seconds) > 0 && seconds[0] >= 60 && seconds[0] <= 86400 {
+			retention = time.Duration(seconds[0]) * time.Second
+		}
+		session = &terminalSession{id: requestID, term: impl.term, retention: retention}
 
 		sessionsMu.Lock()
 		if sessions[requestID] != nil {
@@ -362,7 +367,7 @@ func (s *terminalSession) stopTimerLocked() {
 }
 
 func (s *terminalSession) markBrowserDetached() {
-	retention, _, _, _ := getTerminalTiming()
+	retention := s.retentionDuration()
 	s.mu.Lock()
 	if !s.removed {
 		s.startTimerLocked(retention)
@@ -381,7 +386,7 @@ func (s *terminalSession) markBrowserActive() {
 // detach 保留 PTY，等待服务端用同一个 request_id 重连回来。
 // 超过保留窗口仍未重连则清理；若已在挂起倒计时中则不重置截止时间。
 func (s *terminalSession) detach(conn *websocket.Conn) {
-	retention, _, _, _ := getTerminalTiming()
+	retention := s.retentionDuration()
 	s.mu.Lock()
 	if s.removed || s.conn != conn {
 		s.mu.Unlock()
@@ -431,4 +436,15 @@ func (s *terminalSession) close(notifyPeer bool, timerGen uint64) {
 func gracefulClose(term Terminal) error {
 	gracefulShutdown(term)
 	return term.Close()
+}
+
+func StartResumableTerminalWithRetention(conn *websocket.Conn, id string, seconds int) bool {
+	return startTerminal(conn, id, true, seconds)
+}
+func (s *terminalSession) retentionDuration() time.Duration {
+	if s.retention > 0 {
+		return s.retention
+	}
+	r, _, _, _ := getTerminalTiming()
+	return r
 }

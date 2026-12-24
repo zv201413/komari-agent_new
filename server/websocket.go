@@ -30,6 +30,13 @@ var (
 	v2SeenEvents  = make(map[string]struct{})
 )
 
+func minPositiveInterval(v int) int {
+	if v <= 0 {
+		return 1
+	}
+	return v
+}
+
 func EstablishWebSocketConnection() {
 	var conn *ws.SafeConn
 	defer func() {
@@ -83,7 +90,7 @@ func EstablishWebSocketConnection() {
 						log.Println("Failed to connect to WebSocket:", err)
 					}
 					retry++
-					time.Sleep(time.Duration(flags.ReconnectInterval) * time.Second)
+					time.Sleep(time.Duration(minPositiveInterval(flags.ReconnectInterval)) * time.Second)
 				}
 
 				if retry > flags.MaxRetries {
@@ -183,7 +190,7 @@ func runPostFallback(websocketEndpoint string, interval float64) (*ws.SafeConn, 
 
 	reportTicker := time.NewTicker(time.Duration(interval * float64(time.Second)))
 	defer reportTicker.Stop()
-	reconnectTicker := time.NewTicker(time.Duration(flags.ReconnectInterval) * time.Second)
+	reconnectTicker := time.NewTicker(time.Duration(minPositiveInterval(flags.ReconnectInterval)) * time.Second)
 	defer reconnectTicker.Stop()
 
 	for {
@@ -242,7 +249,7 @@ func runV2PullLoop(ctx context.Context, errCh chan<- error) {
 				return
 			}
 			log.Println("Failed to POST v2 pull:", err)
-			time.Sleep(time.Duration(flags.ReconnectInterval) * time.Second)
+			time.Sleep(time.Duration(minPositiveInterval(flags.ReconnectInterval)) * time.Second)
 			continue
 		}
 		clearV2AckEventIDs(ackIDs)
@@ -384,7 +391,8 @@ func handleWebSocketMessages(conn *ws.SafeConn, protocolVersion int, done chan<-
 			Params  interface{} `json:"params,omitempty"`
 			Message string      `json:"message"`
 			// Terminal
-			TerminalId string `json:"request_id,omitempty"`
+			TerminalId       string `json:"request_id,omitempty"`
+			RetentionSeconds int    `json:"retention_seconds,omitempty"`
 			// Remote Exec
 			ExecCommand string `json:"command,omitempty"`
 			ExecTaskID  string `json:"task_id,omitempty"`
@@ -404,7 +412,7 @@ func handleWebSocketMessages(conn *ws.SafeConn, protocolVersion int, done chan<-
 		}
 
 		if message.Message == "terminal" || message.TerminalId != "" {
-			go establishTerminalConnection(flags.Token, message.TerminalId, flags.Endpoint)
+			go establishTerminalConnection(flags.Token, message.TerminalId, flags.Endpoint, message.RetentionSeconds)
 			continue
 		}
 		if message.Message == "exec" {
@@ -448,10 +456,11 @@ func processV2Event(conn *ws.SafeConn, method string, params interface{}, eventI
 		}
 	case v2.MethodAgentTerminal:
 		var p struct {
-			RequestID string `json:"request_id"`
+			RequestID        string `json:"request_id"`
+			RetentionSeconds int    `json:"retention_seconds,omitempty"`
 		}
 		if err := v2.BindParams(params, &p); err == nil {
-			go establishTerminalConnection(flags.Token, p.RequestID, flags.Endpoint)
+			go establishTerminalConnection(flags.Token, p.RequestID, flags.Endpoint, p.RetentionSeconds)
 			return true
 		} else {
 			log.Printf("bad v2 terminal params: %v", err)
@@ -471,7 +480,7 @@ var terminalDials sync.Map
 
 // establishTerminalConnection uses the normal agent dialer so terminal traffic
 // follows the same DNS64, proxy and TLS policy as reporting.
-func establishTerminalConnection(token, id, endpoint string) {
+func establishTerminalConnection(token, id, endpoint string, seconds ...int) {
 	if id == "" {
 		return
 	}
@@ -508,7 +517,11 @@ func establishTerminalConnection(token, id, endpoint string) {
 		return
 	}
 	defer terminal.CloseSession(id)
-	if !terminal.StartResumableTerminal(conn, id) {
+	retention := 1800
+	if len(seconds) > 0 && seconds[0] >= 60 && seconds[0] <= 86400 {
+		retention = seconds[0]
+	}
+	if !terminal.StartResumableTerminalWithRetention(conn, id, retention) {
 		return
 	}
 

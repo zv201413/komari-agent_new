@@ -23,6 +23,12 @@ type CpuInfo struct {
 func Cpu() CpuInfo {
 	cpuinfo := CpuStaticInfo()
 
+	if flags.CgroupCPU {
+		if pct, ok := cgroupCPUUsage(); ok {
+			cpuinfo.CPUUsage = pct
+			return cpuinfo
+		}
+	}
 	percentages, err := cpu.Percent(0, false)
 	if err == nil && len(percentages) > 0 {
 		cpuinfo.CPUUsage = percentages[0]
