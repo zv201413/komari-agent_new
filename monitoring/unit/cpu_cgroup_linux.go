@@ -60,7 +60,7 @@ func readContainerCPU(root string, cpus int) (cpuSample, bool) {
 	var quota, period, cpuset string
 	if stat := read("cpu.stat"); stat != "" {
 		found := false
-		for _, line := range strings.Split(stat, "\n") {
+		for line := range strings.SplitSeq(stat, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) != 2 || fields[0] != "usage_usec" {
 				continue
@@ -115,7 +115,7 @@ func readContainerCPU(root string, cpus int) (cpuSample, bool) {
 	}
 	if cpuset != "" {
 		count := 0
-		for _, span := range strings.Split(cpuset, ",") {
+		for span := range strings.SplitSeq(cpuset, ",") {
 			a, b, ranged := strings.Cut(span, "-")
 			lo, err := strconv.Atoi(a)
 			if err != nil || lo < 0 {

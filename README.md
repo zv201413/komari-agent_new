@@ -15,6 +15,14 @@ Cgroup 感知的 Go 探针客户端，优化了在受限容器环境下的 CPU �
 - Cgroup 容器内存限额 memory.max/limit_in_bytes 嗅探
 - cgroup 容器内存真实用量 memory.current/usage_in_bytes 统计
 
+### 可选容器 CPU 使用率
+
+Linux 探针支持 `--cgroup-cpu`，默认关闭。启用后按挂载的 cgroup v1/v2 根目录统计整个容器的 CPU 消耗，并使用 CPU 配额、cpuset 可用核心数与系统核心数中最小的值折算为 0–100% 占用率。例如 0.5 核配额下，每秒消耗 0.25 秒 CPU 显示为 50%。首次采样或统计不可用时回退系统 CPU 使用率，负载指标仍按原有方式上报。
+
+在现有启动参数后添加 `--cgroup-cpu`，或设置 `AGENT_CGROUP_CPU=true`、JSON 配置 `"cgroup_cpu": true`。面板手动安装及自动发现的高级选项也可勾选“容器 CPU 统计（PVE / LXC）”。运行中的探针需要换用包含本功能的构建并重启后生效。
+
+功能回移自上游 `6351830`，上游仍标注待发布；本 Fork 已包含实现和回归检查。
+
 ---
 
 ## 🚀 快速开始
