@@ -195,7 +195,7 @@ Log-Config "Agent arguments: $($KomariArgs -join ' ')"
 if ($InstallVersion -ne "") {
     Log-Config "Specified agent version: $InstallVersion"
 } else {
-    Log-Config "Agent version: Latest"
+    Log-Config "Agent version: v1.5.0"
 }
 
 # Paths
@@ -235,42 +235,56 @@ function Uninstall-Previous {
         Remove-Item $AgentPath -Force
     }
 }
-Uninstall-Previous
-
-$versionToInstall = ""
-if ($InstallVersion -ne "") {
-    Log-Info "Attempting to install specified version: $InstallVersion"
-    $versionToInstall = $InstallVersion
-}
-else {
-    $ApiUrl = "https://api.github.com/repos/zv201413/komari-agent_new/releases/latest"
+# Default binary and installer use the same v1.5.0 release; Snapshot is opt-in.
+$versionToInstall = if ($InstallVersion) { $InstallVersion } else { "v1.5.0" }
+if ($versionToInstall -eq "snapshot") {
+    $FeedUrl = "https://github.com/zv201413/komari-agent_new/releases.atom"
+    if ($GitHubProxy) { $FeedUrl = "$($GitHubProxy.TrimEnd('/'))/$FeedUrl" }
     try {
-        Log-Step "Fetching latest release version from GitHub API..."
-        $release = Invoke-RestMethod -Uri $ApiUrl -UseBasicParsing
-        $versionToInstall = $release.tag_name
-        Log-Success "Latest version fetched: $versionToInstall"
+        Log-Step "Resolving latest Snapshot from the GitHub release feed..."
+        [xml]$feed = (Invoke-WebRequest -Uri $FeedUrl -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop).Content
+        $versions = @($feed.feed.entry | ForEach-Object {
+            foreach ($link in $_.link) {
+                if ($link.href -match '^https://github.com/zv201413/komari-agent_new/releases/tag/(Snapshot-[0-9]{10})$') {
+                    $Matches[1]
+                }
+            }
+        })
+        $versionToInstall = $versions | Sort-Object -Descending | Select-Object -First 1
+        if (-not $versionToInstall) { throw "No published Snapshot found" }
     }
     catch {
-        Log-Error "Failed to fetch latest version: $_"
+        Log-Error "Cannot resolve latest Snapshot; retry or specify --install-version Snapshot-YYMMDDHHMM. Previous installation preserved. $_"
         exit 1
     }
 }
 Log-Success "Installing Komari Agent version: $versionToInstall"
 
-# Construct download URL
-$BinaryName = "komari-agent-windows-$arch.exe"
-$DownloadUrl = if ($GitHubProxy) { "$GitHubProxy/https://github.com/zv201413/komari-agent_new/releases/download/$versionToInstall/$BinaryName" } else { "https://github.com/zv201413/komari-agent_new/releases/download/$versionToInstall/$BinaryName" }
+$DownloadPath = if ($versionToInstall -eq "latest") { "latest/download" } else { "download/$versionToInstall" }
+$DownloadUrl = "https://github.com/zv201413/komari-agent_new/releases/$DownloadPath/$BinaryName"
+if ($GitHubProxy) { $DownloadUrl = "$($GitHubProxy.TrimEnd('/'))/$DownloadUrl" }
 
-# Download and install
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+# Download and check compatibility before stopping the existing service.
+$DownloadTemp = Join-Path $InstallDir (".agent-download-" + [guid]::NewGuid().ToString() + ".exe")
 Log-Info "URL: $DownloadUrl"
 try {
-    Invoke-WebRequest -Uri $DownloadUrl -OutFile $AgentPath -UseBasicParsing
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $DownloadTemp -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+    $agentHelp = (& $DownloadTemp --help | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw "Downloaded agent cannot execute" }
+    foreach ($flag in @("--fallback-dns", "--cgroup-cpu")) {
+        $requested = @($KomariArgs | Where-Object { $_ -eq $flag -or $_.StartsWith("$flag=") }).Count -gt 0
+        if ($requested -and -not $agentHelp.Contains($flag)) {
+            throw "Version $versionToInstall does not support $flag; use --install-version v1.5.0 or snapshot"
+        }
+    }
 }
 catch {
-    Log-Error "Download failed: $_"
+    Remove-Item $DownloadTemp -Force -ErrorAction SilentlyContinue
+    Log-Error "Download or compatibility check failed; previous installation preserved. $_"
     exit 1
 }
+Uninstall-Previous
+Move-Item $DownloadTemp $AgentPath -Force -ErrorAction Stop
 Log-Success "Downloaded and saved to $AgentPath"
 
 # Register and start service

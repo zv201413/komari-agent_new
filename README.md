@@ -4,7 +4,7 @@
 
 Cgroup 感知的 Go 探针客户端，优化了在受限容器环境下的 CPU 核数和内存限额探测精度
 
-**当前版本**: v1.3.0
+**当前版本**: v1.5.0
 **技术栈**: Go, Cgroups, gopsutil
 
 ---
@@ -33,6 +33,16 @@ Linux 探针支持 `--cgroup-cpu`，默认关闭。启用后按挂载的 cgroup 
 curl -fsSL https://raw.githubusercontent.com/zv201413/komari-agent_new/main/install.sh \
   | bash -s -- -e https://your-server.com:25774 -t your_agent_secret
 ```
+
+服务端、前端和探针统一使用正式版 **v1.5.0**。安装脚本默认下载 `v1.5.0`，包含
+`--fallback-dns`、`--cgroup-cpu` 等新增功能。旧正式版 `v1.4.9` 不识别这些参数，
+此前直接使用 GitHub 的 `releases/latest` 会选到旧版，造成脚本与探针不兼容。
+
+可用 `--install-version v1.5.0` 显式选择统一版本；`--install-version latest` 跟随最新正式版，
+`--install-version snapshot` 跟随最新快照，也可指定 `Snapshot-YYMMDDHHMM`。
+快照订阅查询和二进制下载共用 GitHub 代理，Unix 下也共用 DNS64/NAT64 回退。
+下载失败或旧版不支持新增参数时，在替换旧探针之前直接报错并保留旧安装。
+Linux / macOS / FreeBSD 和 Windows 安装脚本采用相同版本规则。
 
 > 支持 root 和非 root 环境：root 下安装到 `/opt/komari` + systemd 服务；非 root 下自动用 `~/.komari` + nohup 后台模式。
 

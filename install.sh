@@ -281,7 +281,7 @@ log_config "  Binary arguments: ${GREEN}$komari_args${NC}"
 if [ -n "$install_version" ]; then
     log_config "  Specified agent version: ${GREEN}$install_version${NC}"
 else
-    log_config "  Agent version: ${GREEN}Latest${NC}"
+    log_config "  Agent version: ${GREEN}v1.5.0${NC}"
 fi
 echo ""
 fi
@@ -469,74 +469,92 @@ case $arch in
 esac
 log_info "Detected OS: ${GREEN}$os_name${NC}, Architecture: ${GREEN}$arch${NC}"
 
-version_to_install="latest"
-if [ -n "$install_version" ]; then
-    log_info "Attempting to install specified version: ${GREEN}$install_version${NC}"
-    version_to_install="$install_version"
-else
-    log_info "No version specified, installing the latest version."
-fi
-
-# Construct download URL
+# Keep the default binary aligned with this installer and the v1.5.0 panel.
+# Snapshot remains an explicit opt-in channel.
 file_name="komari-agent-${os_name}-${arch}"
-if [ "$version_to_install" = "latest" ]; then
-    download_path="latest/download"
-else
-    download_path="download/${version_to_install}"
-fi
-
-if [ -n "$github_proxy" ]; then
-    # Use proxy for GitHub releases
-    download_url="${github_proxy}/https://github.com/zv201413/komari-agent_new/releases/${download_path}/${file_name}"
-else
-    # Direct access to GitHub releases
-    download_url="https://github.com/zv201413/komari-agent_new/releases/${download_path}/${file_name}"
-fi
-
 log_step "Creating installation directory: ${GREEN}$target_dir${NC}"
 mkdir -p "$target_dir"
 if [ "$EUID" -eq 0 ] && [ "$service_user" != "root" ]; then
     chown "$service_user" "$target_dir"
 fi
-
-# Download binary (curl preferred, wget fallback)
-if [ -n "$github_proxy" ]; then
-    log_step "Downloading $file_name via proxy..."
-    log_info "URL: ${CYAN}$download_url${NC}"
-else
-    log_step "Downloading $file_name directly..."
-    log_info "URL: ${CYAN}$download_url${NC}"
-fi
 komari_download_tmp=$(mktemp "$target_dir/.agent-download.XXXXXX") || exit 1
 dns64_helper=""
 trap 'rm -f "$komari_download_tmp"; [ -z "$dns64_helper" ] || rm -f "$dns64_helper"' EXIT
-download_ok=false
-if command -v curl >/dev/null 2>&1 && curl -fL --connect-timeout 10 --max-time 120 -o "$komari_download_tmp" "$download_url"; then
-    download_ok=true
-elif command -v wget >/dev/null 2>&1 && wget --timeout=30 --tries=2 -qO "$komari_download_tmp" "$download_url"; then
-    download_ok=true
-fi
-if [ "$download_ok" = false ] && [ -n "$install_dns64" ]; then
-    log_info "Direct download failed; trying DNS64/NAT64 with TLS verification."
-    if command -v python3 >/dev/null 2>&1; then
-        dns64_helper=$(mktemp "$target_dir/.dns64-helper.XXXXXX") || exit 1
-        dns64_helper_url="https://raw.githubusercontent.com/zv201413/komari-agent_new/main/nat64-download.py"
-        if { command -v curl >/dev/null 2>&1 && curl -fsSL --connect-timeout 10 --max-time 30 "$dns64_helper_url" -o "$dns64_helper"; } ||
-           { command -v wget >/dev/null 2>&1 && wget --timeout=15 --tries=2 -qO "$dns64_helper" "$dns64_helper_url"; }; then
-            if python3 "$dns64_helper" --dns "$install_dns64" --url "$download_url" --output "$komari_download_tmp"; then
-                download_ok=true
+
+# Use the same proxy and DNS64 fallback for release discovery and binaries.
+download_file() {
+    local url="$1" output="$2" helper_url
+    if [ -n "$github_proxy" ]; then
+        url="${github_proxy%/}/$url"
+    fi
+    if command -v curl >/dev/null 2>&1 && curl -fL --connect-timeout 10 --max-time 120 -o "$output" "$url"; then
+        return 0
+    elif command -v wget >/dev/null 2>&1 && wget --timeout=30 --tries=2 -qO "$output" "$url"; then
+        return 0
+    fi
+    if [ -n "$install_dns64" ]; then
+        log_info "Direct download failed; trying DNS64/NAT64 with TLS verification."
+        if command -v python3 >/dev/null 2>&1; then
+            if [ -z "$dns64_helper" ]; then
+                dns64_helper=$(mktemp "$target_dir/.dns64-helper.XXXXXX") || return 1
+                helper_url="https://raw.githubusercontent.com/zv201413/komari-agent_new/main/nat64-download.py"
+                if [ -n "$github_proxy" ]; then
+                    helper_url="${github_proxy%/}/$helper_url"
+                fi
+                if ! { command -v curl >/dev/null 2>&1 && curl -fsSL --connect-timeout 10 --max-time 30 "$helper_url" -o "$dns64_helper"; } &&
+                   ! { command -v wget >/dev/null 2>&1 && wget --timeout=15 --tries=2 -qO "$dns64_helper" "$helper_url"; }; then
+                    return 1
+                fi
             fi
+            python3 "$dns64_helper" --dns "$install_dns64" --url "$url" --output "$output" && return 0
+        else
+            log_warning "DNS64 download fallback requires Python 3.8+; install python3 or upload the binary manually."
         fi
-    else
-        log_warning "DNS64 download fallback requires Python 3.8+; install python3 or upload the binary manually."
+    fi
+    return 1
+}
+
+version_to_install="${install_version:-v1.5.0}"
+if [ "$version_to_install" = snapshot ]; then
+    log_info "Resolving the latest Snapshot from the GitHub release feed..."
+    if ! download_file "https://github.com/zv201413/komari-agent_new/releases.atom" "$komari_download_tmp"; then
+        log_error "Cannot resolve latest Snapshot; retry or specify --install-version Snapshot-YYMMDDHHMM. Previous installation preserved."
+        exit 1
+    fi
+    # Match only release links, never titles or release-note contents.
+    version_to_install=$(sed -n 's@^[[:space:]]*<link .*href="https://github.com/zv201413/komari-agent_new/releases/tag/\(Snapshot-[0-9]\{10\}\)".*@\1@p' "$komari_download_tmp" | LC_ALL=C sort -r | head -n 1)
+    if [ -z "$version_to_install" ]; then
+        log_error "No published Snapshot found; specify --install-version explicitly. Previous installation preserved."
+        exit 1
     fi
 fi
-if [ "$download_ok" = false ] || [ ! -s "$komari_download_tmp" ]; then
+log_info "Installing agent version: ${GREEN}$version_to_install${NC}"
+if [ "$version_to_install" = latest ]; then
+    download_path="latest/download"
+else
+    download_path="download/${version_to_install}"
+fi
+download_url="https://github.com/zv201413/komari-agent_new/releases/${download_path}/${file_name}"
+log_step "Downloading $file_name..."
+log_info "URL: ${CYAN}$download_url${NC}"
+# Do not mistake the release feed or a partial response for a downloaded binary.
+: > "$komari_download_tmp"
+if ! download_file "$download_url" "$komari_download_tmp" || [ ! -s "$komari_download_tmp" ]; then
     log_error "Download failed; the previous installation has been preserved."
     exit 1
 fi
 chmod +x "$komari_download_tmp" || exit 1
-"$komari_download_tmp" --help >/dev/null || { log_error "Downloaded agent cannot execute; previous installation preserved."; exit 1; }
+agent_help=$("$komari_download_tmp" --help) || { log_error "Downloaded agent cannot execute; previous installation preserved."; exit 1; }
+for required_flag in --fallback-dns --cgroup-cpu; do
+    case " $komari_args " in
+        *" $required_flag "*|*" $required_flag="*)
+            if ! printf '%s\n' "$agent_help" | grep -Fq -- "$required_flag"; then
+                log_error "Version $version_to_install does not support $required_flag; use --install-version v1.5.0 or snapshot. Previous installation preserved."
+                exit 1
+            fi
+            ;;
+    esac
+done
 uninstall_previous || exit 1
 mv "$komari_download_tmp" "$komari_agent_path" || exit 1
 

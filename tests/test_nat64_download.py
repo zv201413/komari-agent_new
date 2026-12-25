@@ -97,7 +97,7 @@ class DNS64Tests(unittest.TestCase):
             binary.write_bytes(b"previous-agent")
             import os
             env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"])
-            result = subprocess.run(["bash", str(ROOT / "install.sh"), "--install-dir", str(target), "--install-service-name", "dns64-test-fixture", "--install-dns64", "off", "-e", "https://example.test", "-t", "fixture"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            result = subprocess.run(["bash", str(ROOT / "install.sh"), "--install-version", "fixture", "--install-dir", str(target), "--install-service-name", "dns64-test-fixture", "--install-dns64", "off", "-e", "https://example.test", "-t", "fixture"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(binary.read_bytes(), b"previous-agent")
             self.assertIn(b"previous installation has been preserved", result.stdout)
